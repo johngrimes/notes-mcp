@@ -212,8 +212,9 @@ jobs:
 
       - name: Deploy with Helm
         run: |
+          # The namespace is created by gc-flux; the ci account is
+          # namespace-scoped and cannot create namespaces.
           helm upgrade --install notes-mcp deploy/helm/notes-mcp -n notes-mcp \
-            --create-namespace \
             -f deploy/helm/notes-mcp/values-ci.yaml \
             --set notesMcp.image.tag=${{ steps.tag.outputs.sha }} \
             --set notesMcp.config.NOTES_MCP_ALLOWED_EMAILS='${{ vars.NOTES_MCP_ALLOWED_EMAILS }}' \
