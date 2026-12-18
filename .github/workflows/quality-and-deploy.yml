@@ -196,7 +196,10 @@ jobs:
         run: |
           tailscale status
           for i in $(seq 1 30); do
-            if kubectl cluster-info >/tmp/kube-info.log 2>&1; then
+            # The ci account is namespace-scoped, so `kubectl cluster-info`
+            # (which lists kube-system services) is forbidden; listing pods in
+            # notes-mcp proves both connectivity and the token.
+            if kubectl get pods -n notes-mcp >/tmp/kube-info.log 2>&1; then
               echo "Cluster reachable"
               exit 0
             fi
