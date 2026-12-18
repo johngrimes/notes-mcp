@@ -1,0 +1,35 @@
+# CI values for the automated deploy (deploy job in
+# .github/workflows/quality-and-deploy.yml) to notes.grimes.id.au. Applied on
+# top of values.yaml; the image tag and the allowed Obsidian emails are
+# passed via --set from github.sha and the production environment's
+# NOTES_MCP_ALLOWED_EMAILS variable. The image is public on ghcr.io (the
+# Dockerfile contains no obsidian-headless code; an init container installs
+# `ob` into the volume at pod start), so no image pull secret is needed.
+notesMcp:
+  image:
+    repository: ghcr.io/johngrimes/notes-mcp
+    pullPolicy: Always
+
+  config:
+    NOTES_MCP_PUBLIC_ORIGIN: "https://notes.grimes.id.au"
+
+  # External access at notes.grimes.id.au; TLS terminates at the nginx
+  # ingress via cert-manager (letsencrypt-prod ClusterIssuer).
+  ingress:
+    enabled: true
+    className: nginx
+    annotations:
+      cert-manager.io/cluster-issuer: letsencrypt-prod
+      # MCP request bodies are up to 8 MiB.
+      nginx.ingress.kubernetes.io/proxy-body-size: "10m"
+      # Connecting a vault runs `ob sync-setup`, which can take a while.
+      nginx.ingress.kubernetes.io/proxy-read-timeout: "180"
+    hosts:
+      - host: notes.grimes.id.au
+        paths:
+          - path: /
+            pathType: Prefix
+    tls:
+      - secretName: notes-mcp-tls
+        hosts:
+          - notes.grimes.id.au

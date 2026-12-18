@@ -1,0 +1,135 @@
+# Default values for the notes-mcp chart.
+# This is a YAML-formatted file. See the chart README for full documentation
+# of every value; inline comments here are kept minimal.
+
+notesMcp:
+  # Container image for the notes-mcp server, built from docker/Dockerfile.
+  # The image contains no obsidian-headless code (see obsidianHeadless).
+  image:
+    repository: "ghcr.io/johngrimes/notes-mcp"
+    # Empty = the chart's appVersion.
+    tag: ""
+    pullPolicy: "IfNotPresent"
+    # Name of an existing kubernetes.io/dockerconfigjson Secret used to pull
+    # the image from a private registry. Empty = no imagePullSecrets.
+    pullSecret: ""
+
+  # Number of replicas. notes-mcp is SQLite-backed, single-writer and runs
+  # one `ob sync` process per user against the volume: keep this at 1.
+  replicas: 1
+
+  # Resource requests and limits for the server container. Every syncing
+  # user adds one Node process (`ob sync --continuous`), so size the limits
+  # for the number of users.
+  resources:
+    requests:
+      cpu: "100m"
+      memory: "256Mi"
+    limits:
+      cpu: "2"
+      memory: "2Gi"
+
+  # The official headless Obsidian client (`ob`, npm obsidian-headless). It
+  # has no licence, so it is not baked into the image: an init container
+  # installs this exact version from npm into the data volume at pod start
+  # (a no-op when it is already installed).
+  obsidianHeadless:
+    version: "0.0.14"
+    # Install prefix on the data volume; `ob` ends up at
+    # <prefix>/node_modules/.bin/ob, which must equal
+    # config.NOTES_MCP_OB_COMMAND.
+    prefix: "/data/ob"
+    # Image for the init container: it needs npm, the same Node major and
+    # Debian release as the runtime image (node:22-bookworm-slim) so the
+    # native better-sqlite3 module is ABI-compatible, and build tools in
+    # case better-sqlite3 has to compile from source.
+    installImage:
+      repository: "node"
+      tag: "22-bookworm"
+      pullPolicy: "IfNotPresent"
+    resources:
+      requests:
+        cpu: "100m"
+        memory: "256Mi"
+      limits:
+        cpu: "2"
+        memory: "1Gi"
+
+  # Pod scheduling. All optional, all unset by default.
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+
+  # Environment variables for the server, passed via a ConfigMap. See the
+  # chart README for the full list of NOTES_MCP_* variables. notes-mcp has
+  # no secrets in its configuration, so the chart creates no Secret.
+  config:
+    NOTES_MCP_PORT: "3000"
+    # REQUIRED: the app's public origin, e.g. "https://notes.grimes.id.au".
+    # It is the OAuth issuer and the MCP resource is <origin>/mcp.
+    NOTES_MCP_PUBLIC_ORIGIN: ""
+    # REQUIRED: comma-separated Obsidian account emails allowed to sign in.
+    NOTES_MCP_ALLOWED_EMAILS: ""
+    # The database, every user's vault copy and `ob` state live here; keep
+    # it equal to persistence.mountPath.
+    NOTES_MCP_DATA_DIR: "/data"
+    # Installed by the init container; keep it equal to
+    # <obsidianHeadless.prefix>/node_modules/.bin/ob.
+    NOTES_MCP_OB_COMMAND: "/data/ob/node_modules/.bin/ob"
+    # Device name shown in Obsidian Sync's version history.
+    NOTES_MCP_DEVICE_NAME: "notes-mcp"
+    # Most bytes one user's directory (vault plus `ob` state) may hold:
+    # 5 GiB.
+    NOTES_MCP_USER_QUOTA_BYTES: "5368709120"
+    NOTES_MCP_QUOTA_CHECK_SECONDS: "60"
+    NOTES_MCP_SESSION_TTL_DAYS: "30"
+    # TLS is terminated by the ingress, which sets X-Forwarded-For; trusting
+    # it lets the rate limiter key on the real client address.
+    NOTES_MCP_TRUST_PROXY: "true"
+
+  # Kubernetes Service in front of the server.
+  service:
+    type: "ClusterIP"
+    port: 80
+
+  # Ingress for external access. Disabled by default. Production example
+  # (notes.grimes.id.au on ingress-nginx with cert-manager):
+  #
+  #   ingress:
+  #     enabled: true
+  #     className: "nginx"
+  #     annotations:
+  #       cert-manager.io/cluster-issuer: "letsencrypt-prod"
+  #       # MCP request bodies are up to 8 MiB.
+  #       nginx.ingress.kubernetes.io/proxy-body-size: "10m"
+  #       # Connecting a vault runs `ob sync-setup`, which can take a while.
+  #       nginx.ingress.kubernetes.io/proxy-read-timeout: "180"
+  #     hosts:
+  #       - host: notes.grimes.id.au
+  #         paths:
+  #           - path: /
+  #             pathType: Prefix
+  #     tls:
+  #       - secretName: notes-mcp-tls
+  #         hosts:
+  #           - notes.grimes.id.au
+  ingress:
+    enabled: false
+    className: ""
+    annotations: {}
+    hosts: []
+    tls: []
+
+  # Persistent storage for the database, every user's synced vault copy and
+  # `ob` state, and the installed `ob`. Enabled by default. The PVC carries
+  # helm.sh/resource-policy: keep, so `helm uninstall` never deletes it.
+  # With persistence disabled an emptyDir is mounted instead and everything
+  # (including every vault copy) is lost when the pod is recreated.
+  persistence:
+    enabled: true
+    # Each user may hold up to NOTES_MCP_USER_QUOTA_BYTES (5 GiB by
+    # default); 20Gi fits a few users plus the database and `ob`.
+    size: "20Gi"
+    mountPath: "/data"
+    # k3s's local-path provisioner; empty = the cluster default class.
+    storageClassName: "local-path"

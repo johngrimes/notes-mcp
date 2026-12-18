@@ -1,0 +1,233 @@
+name: Quality and deploy
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  quality-gate:
+    name: Quality gate
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          # Matches the runtime image (docker/Dockerfile).
+          bun-version: "1.3.14"
+
+      - name: Cache dependencies
+        uses: actions/cache@v5
+        with:
+          path: |
+            node_modules
+            ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+          restore-keys: bun-${{ runner.os }}-
+
+      - run: bun install --frozen-lockfile
+      - run: bun run lint
+      - run: bun run format:check
+      - run: bun run typecheck
+      - run: bun run test
+
+  helm-lint:
+    name: Helm lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: azure/setup-helm@v4
+        with:
+          version: v3.15.0
+      - run: helm lint --strict deploy/helm/notes-mcp
+      # Render with placeholder values so template errors fail here, not in
+      # the deploy job.
+      - run: |
+          helm template notes-mcp deploy/helm/notes-mcp \
+            -f deploy/helm/notes-mcp/values-ci.yaml \
+            --set notesMcp.config.NOTES_MCP_ALLOWED_EMAILS=ci@example.invalid > /dev/null
+
+  docker-build:
+    name: Build and push Docker image
+    needs: [quality-gate, helm-lint]
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Extract metadata
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/${{ github.repository }}
+          tags: |
+            type=sha
+            type=raw,value=latest
+
+      - name: Build and push
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: docker/Dockerfile
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  deploy:
+    name: Deploy to k3s
+    needs: [docker-build]
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: production
+    # Secrets (production environment):
+    #   TS_OAUTH_CLIENT_ID / TS_OAUTH_CLIENT_SECRET - Tailscale OAuth client
+    #     (tag:ci) with access to the VPS
+    #   K8S_SERVER / K8S_CA_CERT / K8S_TOKEN - kubeconfig for the k3s cluster
+    #     (server URL, base64 CA or raw PEM, the notes-mcp `ci` service
+    #     account token, which can only touch the notes-mcp namespace)
+    # Variables (production environment):
+    #   NOTES_MCP_ALLOWED_EMAILS - comma-separated Obsidian account emails
+    #     allowed to sign in
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Compute image tag
+        id: tag
+        run: echo "sha=sha-${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+
+      - name: Install Tailscale
+        uses: tailscale/github-action@v4
+        with:
+          oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
+          oauth-secret: ${{ secrets.TS_OAUTH_CLIENT_SECRET }}
+          tags: tag:ci
+
+      - name: Configure kubectl
+        run: |
+          mkdir -p ~/.kube
+          # K8S_CA_CERT may be single-line base64 or raw PEM; strip
+          # whitespace and re-encode if it is not already valid base64.
+          CA_RAW=$(printf '%s' "$K8S_CA_CERT" | tr -d '[:space:]')
+          if [ -n "$CA_RAW" ] && printf '%s' "$CA_RAW" | base64 -d >/dev/null 2>&1; then
+            CA_DATA="$CA_RAW"
+          else
+            CA_DATA=$(printf '%s' "$CA_RAW" | base64 -w0)
+          fi
+          DECODED=$(printf '%s' "$CA_DATA" | base64 -d 2>/dev/null || true)
+          case "$DECODED" in
+            *"-----BEGIN CERTIFICATE-----"*) ;;
+            *)
+              echo "K8S_CA_CERT does not decode to a PEM certificate" >&2
+              exit 1
+              ;;
+          esac
+          case "$K8S_SERVER" in
+            https://*) ;;
+            *)
+              echo "K8S_SERVER must be a single-line https:// URL" >&2
+              exit 1
+              ;;
+          esac
+          case "$K8S_TOKEN" in
+            *$'\n'*)
+              echo "K8S_TOKEN must be a single line (no newlines)" >&2
+              exit 1
+              ;;
+          esac
+          cat > ~/.kube/config <<EOF
+          apiVersion: v1
+          kind: Config
+          current-context: ci
+          contexts:
+          - context:
+              cluster: k3s
+              user: ci
+            name: ci
+          clusters:
+          - cluster:
+              server: $K8S_SERVER
+              certificate-authority-data: $CA_DATA
+            name: k3s
+          users:
+          - name: ci
+            user:
+              token: $K8S_TOKEN
+          EOF
+        env:
+          K8S_SERVER: ${{ secrets.K8S_SERVER }}
+          K8S_CA_CERT: ${{ secrets.K8S_CA_CERT }}
+          K8S_TOKEN: ${{ secrets.K8S_TOKEN }}
+
+      - name: Install kubectl
+        run: |
+          curl -LO "https://dl.k8s.io/release/v1.30.0/bin/linux/amd64/kubectl"
+          chmod +x kubectl
+          sudo mv kubectl /usr/local/bin/kubectl
+
+      - name: Install Helm
+        uses: azure/setup-helm@v4
+        with:
+          version: v3.15.0
+
+      - name: Wait for Tailscale connectivity
+        run: |
+          tailscale status
+          for i in $(seq 1 30); do
+            if kubectl cluster-info >/tmp/kube-info.log 2>&1; then
+              echo "Cluster reachable"
+              exit 0
+            fi
+            echo "Attempt $i/30 - waiting for cluster..."
+            sleep 2
+          done
+          cat /tmp/kube-info.log
+          echo "Cluster not reachable after 60s"
+          exit 1
+
+      - name: Deploy with Helm
+        run: |
+          helm upgrade --install notes-mcp deploy/helm/notes-mcp -n notes-mcp \
+            --create-namespace \
+            -f deploy/helm/notes-mcp/values-ci.yaml \
+            --set notesMcp.image.tag=${{ steps.tag.outputs.sha }} \
+            --set notesMcp.config.NOTES_MCP_ALLOWED_EMAILS='${{ vars.NOTES_MCP_ALLOWED_EMAILS }}' \
+            --wait --timeout 5m
+
+      - name: Verify rollout
+        run: kubectl rollout status deployment/notes-mcp-deployment -n notes-mcp --timeout=180s
+
+      - name: Diagnose rollout failure
+        if: failure()
+        run: |
+          echo "--- pods ---"
+          kubectl get pods -n notes-mcp -o wide
+          POD=$(kubectl get pods -n notes-mcp -o jsonpath='{.items[0].metadata.name}' 2>/dev/null)
+          if [ -n "$POD" ]; then
+            echo "--- pod describe ---"
+            kubectl describe pod "$POD" -n notes-mcp
+            echo "--- pod logs ---"
+            kubectl logs "$POD" -n notes-mcp --all-containers --tail=100
+          fi

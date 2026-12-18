@@ -1,0 +1,14 @@
+.git
+.gitignore
+**/node_modules
+coverage
+tests
+deploy
+.data
+*.db
+*.db-journal
+*.db-shm
+*.db-wal
+.env
+.env.*
+.DS_Store

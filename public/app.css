@@ -1,0 +1,10 @@
+/*
+ * notes-mcp project styles: only what Gambol lacks, from tokens only.
+ * Loaded after design-system/tokens.css and design-system/components.css.
+ */
+
+/* A form wrapping one button lays out as the button itself (top bar,
+   list row actions, card footers). */
+.notes-inline-form {
+  display: contents;
+}

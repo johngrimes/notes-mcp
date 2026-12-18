@@ -1,0 +1,35 @@
+{
+  "name": "notes-mcp",
+  "version": "0.1.0",
+  "description": "Remote MCP server giving AI clients access to a user's Obsidian vault, synced with Obsidian Sync",
+  "license": "Apache-2.0",
+  "private": true,
+  "type": "module",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/johngrimes/notes-mcp.git"
+  },
+  "scripts": {
+    "dev": "bun run --watch src/server.ts",
+    "start": "bun run src/server.ts",
+    "test": "bun test",
+    "typecheck": "tsc --noEmit",
+    "lint": "eslint .",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "check": "bun test && tsc --noEmit && eslint . && prettier --check ."
+  },
+  "dependencies": {
+    "hono": "^4.13.1",
+    "unpdf": "^1.8.1"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "@types/bun": "^1.4.5",
+    "eslint": "^10.17.0",
+    "eslint-config-prettier": "^10.2.0",
+    "prettier": "^3.10.3",
+    "typescript": "^5.9.3",
+    "typescript-eslint": "^8.76.0"
+  }
+}

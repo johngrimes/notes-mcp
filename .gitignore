@@ -1,0 +1,10 @@
+node_modules/
+coverage/
+*.db
+*.db-journal
+*.db-shm
+*.db-wal
+.env
+.env.*
+.data/
+.DS_Store

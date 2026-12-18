@@ -1,0 +1,19 @@
+apiVersion: v2
+name: notes-mcp
+description: notes-mcp - a remote MCP server over users' Obsidian Sync vaults
+type: application
+version: 0.1.0
+appVersion: "0.1.0"
+keywords:
+  - mcp
+  - obsidian
+  - obsidian-sync
+  - oauth
+home: https://github.com/johngrimes/notes-mcp
+annotations:
+  artifacthub.io/license: Apache-2.0
+sources:
+  - https://github.com/johngrimes/notes-mcp
+maintainers:
+  - name: John Grimes
+    email: john@grimes.id.au

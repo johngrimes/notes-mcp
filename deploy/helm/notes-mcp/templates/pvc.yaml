@@ -1,0 +1,21 @@
+{{- if .Values.notesMcp.persistence.enabled }}
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ .Release.Name }}-pvc
+  labels:
+    {{- include "notes-mcp.labels" . | nindent 4 }}
+  annotations:
+    # The volume holds every user's vault copy and sync state: uninstalling
+    # the release must never delete it.
+    helm.sh/resource-policy: keep
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: {{ .Values.notesMcp.persistence.size | quote }}
+  {{- if .Values.notesMcp.persistence.storageClassName }}
+  storageClassName: {{ .Values.notesMcp.persistence.storageClassName | quote }}
+  {{- end }}
+{{- end }}

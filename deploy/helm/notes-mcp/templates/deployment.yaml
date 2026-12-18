@@ -1,0 +1,135 @@
+{{- $values := .Values.notesMcp }}
+{{- $ob := $values.obsidianHeadless }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .Release.Name }}-deployment
+  labels:
+    {{- include "notes-mcp.labels" . | nindent 4 }}
+spec:
+  # SQLite is single-writer and each user's vault has one `ob sync` process
+  # writing to it; Recreate stops the old pod before the new one starts.
+  strategy:
+    type: Recreate
+  replicas: {{ $values.replicas }}
+  selector:
+    matchLabels:
+      {{- include "notes-mcp.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "notes-mcp.labels" . | nindent 8 }}
+      annotations:
+        # Config and install-script changes roll the pod; without these the
+        # Deployment spec never changes and updates silently don't apply.
+        checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
+        checksum/install-ob: {{ include (print $.Template.BasePath "/install-ob-configmap.yaml") . | sha256sum }}
+    spec:
+      # The runtime image runs as the non-root "node" user (UID 1000);
+      # fsGroup 1000 gives it write access to the data volume. runAsUser is
+      # pinned to the numeric UID because the image declares the user by
+      # name and Kubernetes cannot verify a named user is non-root.
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        # Skip the recursive chown of every vault file on each start once
+        # the volume root already has the right group.
+        fsGroupChangePolicy: OnRootMismatch
+      {{- with $values.image.pullSecret }}
+      imagePullSecrets:
+        - name: {{ . | quote }}
+      {{- end }}
+      # On SIGTERM the server stops every user's `ob sync` before exiting.
+      terminationGracePeriodSeconds: 30
+      initContainers:
+        # obsidian-headless has no licence, so the image does not carry it:
+        # install the pinned version from npm into the data volume (a no-op
+        # when that version is already installed and runs).
+        - name: install-ob
+          image: "{{ $ob.installImage.repository }}:{{ $ob.installImage.tag }}"
+          imagePullPolicy: {{ $ob.installImage.pullPolicy | quote }}
+          command: ["sh", "/scripts/install-ob.sh"]
+          env:
+            - name: OB_VERSION
+              value: {{ $ob.version | quote }}
+            - name: OB_PREFIX
+              value: {{ $ob.prefix | quote }}
+          securityContext:
+            {{- include "notes-mcp.containerSecurityContext" . | nindent 12 }}
+          volumeMounts:
+            - name: data
+              mountPath: {{ $values.persistence.mountPath | quote }}
+            - name: install-tmp
+              mountPath: /tmp
+            - name: install-ob
+              mountPath: /scripts
+              readOnly: true
+          resources: {{ toJson $ob.resources }}
+      containers:
+        - name: notes-mcp
+          image: "{{ $values.image.repository }}:{{ $values.image.tag | default .Chart.AppVersion }}"
+          imagePullPolicy: {{ $values.image.pullPolicy | quote }}
+          securityContext:
+            # The app writes only to /data (database, vault copies, `ob`
+            # state) and /tmp, so the root filesystem can be read-only.
+            {{- include "notes-mcp.containerSecurityContext" . | nindent 12 }}
+          ports:
+            # Must match notesMcp.config.NOTES_MCP_PORT (default 3000).
+            - name: http
+              containerPort: 3000
+              protocol: TCP
+          envFrom:
+            - configMapRef:
+                name: {{ .Release.Name }}-configmap
+          volumeMounts:
+            - name: data
+              mountPath: {{ $values.persistence.mountPath | quote }}
+            - name: tmp
+              mountPath: /tmp
+          startupProbe:
+            httpGet:
+              path: /healthcheck
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            failureThreshold: 60
+            timeoutSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /healthcheck
+              port: http
+            periodSeconds: 30
+            failureThreshold: 3
+            timeoutSeconds: 5
+          readinessProbe:
+            httpGet:
+              path: /healthcheck
+              port: http
+            periodSeconds: 10
+            failureThreshold: 3
+            timeoutSeconds: 5
+          resources: {{ toJson $values.resources }}
+      volumes:
+        {{- if $values.persistence.enabled }}
+        - name: data
+          persistentVolumeClaim:
+            claimName: {{ .Release.Name }}-pvc
+        {{- else }}
+        # Ephemeral: the database, every vault copy and `ob` are lost when
+        # the pod is recreated.
+        - name: data
+          emptyDir: {}
+        {{- end }}
+        # Writable scratch space for the read-only root filesystems.
+        - name: tmp
+          emptyDir: {}
+        - name: install-tmp
+          emptyDir: {}
+        - name: install-ob
+          configMap:
+            name: {{ .Release.Name }}-install-ob
+      nodeSelector: {{ toJson $values.nodeSelector }}
+      tolerations: {{ toJson $values.tolerations }}
+      affinity: {{ toJson $values.affinity }}

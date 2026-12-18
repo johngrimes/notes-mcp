@@ -1,0 +1,13 @@
+{{- $config := .Values.notesMcp.config }}
+{{- $_ := required "notesMcp.config.NOTES_MCP_PUBLIC_ORIGIN is required: the app's public origin, e.g. https://notes.grimes.id.au" $config.NOTES_MCP_PUBLIC_ORIGIN }}
+{{- $_ := required "notesMcp.config.NOTES_MCP_ALLOWED_EMAILS is required: comma-separated Obsidian account emails allowed to sign in" $config.NOTES_MCP_ALLOWED_EMAILS }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ .Release.Name }}-configmap
+  labels:
+    {{- include "notes-mcp.labels" . | nindent 4 }}
+data:
+  {{- range $configKey, $configValue := $config }}
+  {{ $configKey }}: {{ $configValue | quote }}
+  {{- end }}
